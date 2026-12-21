@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+runs/
+*.nii.gz
+*.npy
+.env
+.DS_Store
