@@ -6,7 +6,10 @@
   python fuse3v.py prepare --work W --npz-sag a.npz --npz-tra b.npz --npz-cor c.npz
   python fuse3v.py run     --work W --method tv [--method inr_tv ...|--method all] [--reps all|0|1|2]
   python fuse3v.py list
+  python fuse3v.py auto DATA_DIR --out OUT_DIR [method ...]      (what the Docker image runs)
 
+auto     does everything: finds the three views in DATA_DIR from the orientation stored in the
+         .mrd files, prepares once (reused next time), reconstructs (default method: tv).
 prepare  reads the three views' k-space, finds where each view sits relative to the transverse
          one (cross-correlation start, then a k-space fit of offsets, axis scales and slab
          brightness profiles) and the object support. Takes a few minutes; done once per subject.
@@ -41,6 +44,7 @@ REFS = {f"single_{v}": f"reference: the {v} scan alone on the common grid (as sc
 
 def setup(work):
     work = Path(work).resolve()
+    os.environ.setdefault("NTHREADS", str(min(10, os.cpu_count() or 1)))
     (work / "cache").mkdir(parents=True, exist_ok=True)
     (work / "out").mkdir(parents=True, exist_ok=True)
     os.environ["FUSE3V_WORK"] = str(work)
@@ -209,6 +213,104 @@ def run(a):
         print(f"{m}: {res / (name + '.nii.gz')} ({time.time()-t:.0f} s)", flush=True)
 
 
+# ------------------------------------------------------------------ auto
+VIEW_CODE = {1: "tra", 2: "cor", 3: "sag"}      # second number of MULTI_ORIENTATION in the .mrd protocol
+
+
+def find_views(data, loader, given):
+    """{view: series name} for the three views in a folder, from the protocol stored in each file.
+    Several scans of one view: the one with the thickest slab is used (the 2026-12-18 coronal was
+    rescanned with a larger slab because the first one wrapped); if that ties, ask the user."""
+    sys.path.insert(0, str(loader))
+    from mrd_loader import find_series, read_mrd
+    found = {"sag": [], "tra": [], "cor": []}
+    for name in find_series(str(data)):
+        first = data / f"{name}001.mrd"
+        if not first.exists():
+            continue
+        p = read_mrd(str(first))[2]
+        o = p.get("MULTI_ORIENTATION")
+        v = VIEW_CODE.get(o[1] if isinstance(o, list) and len(o) > 1 else None)
+        if v:
+            found[v].append((float(p.get("fov_sl", 0)), name))
+    out = {}
+    for v, c in found.items():
+        if given[v]:
+            out[v] = given[v]
+            continue
+        if not c:
+            raise SystemExit(f"No {v} scan found in the data folder. Three views are needed: sagittal, transverse, coronal.\n"
+                             f"Found: { {k: [n for _, n in x] for k, x in found.items()} }")
+        c.sort(reverse=True)
+        if len(c) > 1 and c[0][0] == c[1][0]:
+            raise SystemExit(f"Several {v} scans fit: {[n for _, n in c]}. Choose one by adding  --{v} NAME")
+        out[v] = c[0][1]
+        skipped = [n for _, n in c[1:]]
+        print(f"  {v}: {out[v]}" + (f"   (not used: {', '.join(skipped)}, thinner slab)" if skipped else ""), flush=True)
+    return out
+
+
+class Quiet:
+    """stdout that keeps the per-step numbers (JSON lines) in a log file and off the screen"""
+    def __init__(self, log):
+        self.log, self.buf, self.screen = open(log, "a"), "", sys.stdout
+
+    def write(self, s):
+        self.log.write(s)
+        self.buf += s
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            if '{"' not in line:
+                self.screen.write(line + "\n")
+        return len(s)
+
+    def flush(self):
+        self.log.flush(); self.screen.flush()
+
+
+def auto(a):
+    if a.methods == ["list"]:
+        return list_methods()
+    methods = a.methods or ["tv"]
+    bad = [m for m in methods if m != "all" and m not in METHODS and m not in REFS]
+    if bad:
+        raise SystemExit(f"Unknown method: {', '.join(bad)}\nChoose from: {', '.join(METHODS)}, all")
+    data, out = Path(a.data).resolve(), Path(a.out).resolve()
+    if not data.is_dir() or not any(data.glob("*.mrd")):
+        raise SystemExit("No .mrd files in the data folder. Check the folder path (it must hold the raw scanner files, not DICOM / NIfTI).")
+    loader = next((d for d in (data, ROOT) if (d / "mrd_loader.py").exists()), None)
+    if loader is None:
+        raise SystemExit("mrd_loader.py not found. Put a copy in the data folder, next to the .mrd files.")
+    print("Finding the three views", flush=True)
+    given = {v: getattr(a, v) for v in ("sag", "tra", "cor")}
+    names = find_views(data, loader, given)
+    for v, n in names.items():
+        if not any(data.glob(f"{n}[0-9][0-9][0-9].mrd")):
+            raise SystemExit(f"--{v} {n}: no files {n}001.mrd ... in the data folder")
+    files = sorted(f for n in names.values() for f in data.glob(f"{n}[0-9][0-9][0-9].mrd"))
+    stamp = {"views": names, "geometry": a.geometry, "files": {f.name: [f.stat().st_size, int(f.stat().st_mtime)] for f in files}}
+    work = out / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    sys.stdout = Quiet(work / "log.txt")
+    done = work / "prepared.json"             # written only after prepare finished
+    if done.exists() and json.loads(done.read_text()) == stamp:
+        print("Already prepared: reusing the alignment from last time", flush=True)
+    else:
+        done.unlink(missing_ok=True)
+        print("Preparing (about 3-5 minutes, only the first time)", flush=True)
+        prepare(argparse.Namespace(work=work, mrd_dir=str(data), loader_dir=str(loader), npz_sag=None,
+                                   geometry=a.geometry, **names))
+        done.write_text(json.dumps(stamp, indent=1))
+    print(f"Reconstructing: {', '.join(methods)}", flush=True)
+    run(argparse.Namespace(work=work, method=methods, reps=a.reps, out_dir=str(out)))
+    print("Done. The .nii.gz files are in your results folder.", flush=True)
+
+
+def list_methods():
+    for k, (_, d) in {**METHODS, **{k: (None, v) for k, v in REFS.items()}}.items():
+        print(f"  {k:12s} {d}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -225,10 +327,18 @@ def main():
     r.add_argument("--reps", default="all", choices=["all", "0", "1", "2"], help="all 3 repeats averaged, or one repeat")
     r.add_argument("--out-dir", help="default: <work>/results")
     sp.add_parser("list", help="list the methods")
+    u = sp.add_parser("auto", help="everything in one go: find the views, prepare, reconstruct")
+    u.add_argument("data", help="folder with the .mrd files")
+    u.add_argument("methods", nargs="*", help="method names (default tv), 'all', or 'list'")
+    u.add_argument("--out", required=True, help="results folder")
+    u.add_argument("--sag"); u.add_argument("--tra"); u.add_argument("--cor")
+    u.add_argument("--reps", default="all", choices=["all", "0", "1", "2"])
+    u.add_argument("--geometry", help="reuse a saved alignment (reference/phantom_2026-12-18)")
     a = ap.parse_args()
     if a.cmd == "list":
-        for k, (_, d) in {**METHODS, **{k: (None, v) for k, v in REFS.items()}}.items():
-            print(f"  {k:12s} {d}")
+        list_methods()
+    elif a.cmd == "auto":
+        auto(a)
     elif a.cmd == "prepare":
         prepare(a)
     else:

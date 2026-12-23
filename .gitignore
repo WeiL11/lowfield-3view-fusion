@@ -5,3 +5,4 @@ runs/
 *.npy
 .env
 .DS_Store
+results/
