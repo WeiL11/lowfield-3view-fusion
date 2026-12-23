@@ -50,7 +50,7 @@ All methods are listed [below](#methods); `all` runs every one.
 | `mrd_loader.py not found` | copy `mrd_loader.py` into the data folder |
 | `No ... scan found` | one of the three views is missing from the folder |
 | `Several ... scans fit` | you have two scans of one view: add e.g. `--cor NAME` (file name without `001.mrd`) |
-| stops with `Killed` | Docker Desktop → Settings → Resources: give it at least 8 GB memory |
+| stops with `Killed` | Docker Desktop → Settings → Resources: give it more memory (tested with 8 GB) |
 
 If one view was scanned twice with different slab sizes, the thicker slab is used and the
 program tells you which one it skipped.
@@ -139,11 +139,29 @@ If the alignment is redone from the raw data (the default), results differ from 
 
 ### In Docker
 
-Docker runs on the CPU only, so the network and Gaussian methods are slower than in the table.
-Checked so far on an M4 Mac, same alignment: `tv` (0.01%), `ls_smooth`, `direct`, `direct_dc`,
-`pnp`, `inr_grid` and `gauss` (0.00%). The other methods are still being checked in Docker.
-`n2n` is very slow in Docker on a Mac (hours); run it without Docker there.
-`run.bat` (Windows) has not been tried on a Windows computer yet.
+Same comparison, run in Docker on the M4 Mac. Docker uses the CPU only, so methods that train a
+network or fit Gaussians are slower. The times are upper bounds: several tests shared the computer.
+
+| Method | Difference | Time |
+|---|---|---|
+| `tv` | 0.01% | 15 s |
+| `ls_smooth` | 0.00% | 12 s |
+| `pnp` | 0.00% | 3.2 min |
+| `direct` | 0.00% | 19 s |
+| `direct_dc` | 0.00% | 24 s |
+| `smore_dc` | 0.35% | 70 min |
+| `inr_grid` | 0.00% | 2.8 min |
+| `gauss` | 0.00% | 8.1 min |
+| `gauss_sf` | 0.00% | 16 min |
+| `gabor` | 0.02% | 11 min |
+| `inr_tv` | 0.05% | 29 min |
+| `inr_zs_cap` | 0.25% | 22 min |
+| `n2n` | not checked yet | over 1 hour |
+
+On a Mac, run `smore_dc` and `n2n` [without Docker](#without-docker). `all` includes both.
+
+The Intel/AMD version of the image (what a Windows PC uses) was tested with `tv` in emulation:
+0.02%. `run.bat` itself has not been tried on a Windows computer yet.
 
 ## Layout
 
