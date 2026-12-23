@@ -156,7 +156,7 @@ network or fit Gaussians are slower. The times are upper bounds: several tests s
 | `gabor` | 0.02% | 11 min |
 | `inr_tv` | 0.05% | 29 min |
 | `inr_zs_cap` | 0.25% | 22 min |
-| `n2n` | not checked yet | over 1 hour |
+| `n2n` | 1.0% | 35 min |
 
 On a Mac, run `smore_dc` and `n2n` [without Docker](#without-docker). `all` includes both.
 
